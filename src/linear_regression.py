@@ -137,6 +137,17 @@ def kfold_indices(n: int, k: int = 5, seed: int = 42) -> list[tuple[np.ndarray, 
 
 # ---------------------------------------------------------------- 异常点诊断
 
+def leverage(X: np.ndarray) -> np.ndarray:
+    """帽子矩阵对角元 h_ii：样本在 x 方向有多「孤立」（杠杆值）。
+
+    h_ii 越大，这条样本的位置越特殊，它把拟合线拉向自己的能力越强。
+    Σh_ii = 参数个数 p，所以平均杠杆是 p/n。
+    """
+    Xb = add_intercept(X)
+    xtx_inv = np.linalg.pinv(Xb.T @ Xb)
+    return np.einsum("ij,jk,ik->i", Xb, xtx_inv, Xb)
+
+
 def cooks_distance(X: np.ndarray, y: np.ndarray, beta: np.ndarray) -> np.ndarray:
     """Cook 距离：单个样本对回归系数的影响强度。
 

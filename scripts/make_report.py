@@ -19,6 +19,7 @@ from docx.shared import Cm, Pt, RGBColor
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
 FIG = OUT / "figures"
+SHOT = ROOT / "screenshots"
 REPORT = ROOT / "report"
 MONO_FONT = "Consolas"
 CJK_FONT = "微软雅黑"
@@ -148,55 +149,11 @@ def mono_block(doc, text: str, size: float = 7.6, shade: str = "F2F2F2"):
         rfonts.set(qn("w:eastAsia"), "宋体")
 
 
-# ---------------------------------------------------------------- 控制台渲染图
-
-def render_console_png(log_text: str, out_path: Path) -> None:
-    """把真实运行日志渲染成终端样式的 PNG（内容逐字来自 run_log.txt）。"""
-    from PIL import Image, ImageDraw, ImageFont
-
-    lines = log_text.splitlines()
-    # 去掉纯分隔线与空行，压缩高度；内容行一律保留
-    import re
-
-    lines = [ln for ln in lines if ln.strip() and not re.fullmatch(r"[=\-]{5,}", ln.strip())]
-    font_path = r"C:\Windows\Fonts\msyh.ttc"
-    font = ImageFont.truetype(font_path, 17)
-    title_font = ImageFont.truetype(font_path, 18)
-
-    pad = 26
-    line_h = 27
-    width = 1180
-    height = pad * 2 + 44 + line_h * len(lines)
-
-    img = Image.new("RGB", (width, height), (24, 26, 31))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([0, 0, width, 44], fill=(40, 44, 52))
-    for i, color in enumerate([(255, 95, 86), (255, 189, 46), (39, 201, 63)]):
-        draw.ellipse([18 + i * 26, 15, 34 + i * 26, 31], fill=color)
-    draw.text((110, 12), "python src/experiment.py   ——  运行输出（逐字取自 out/run_log.txt）",
-              font=title_font, fill=(200, 205, 215))
-
-    y = 44 + pad
-    for ln in lines:
-        color = (210, 215, 225)
-        if ln.startswith("阶段") or ln.startswith("=") or ln.startswith("-"):
-            color = (120, 190, 255)
-        elif "→" in ln or "异常" in ln or "发散" in ln:
-            color = (255, 190, 120)
-        draw.text((pad, y), ln[:96], font=font, fill=color)
-        y += line_h
-
-    img.save(out_path)
-
-
 # ---------------------------------------------------------------- 主流程
 
 def main() -> None:
     REPORT.mkdir(exist_ok=True)
     m = json.loads((OUT / "metrics.json").read_text(encoding="utf-8"))
-    run_log = (OUT / "run_log.txt").read_text(encoding="utf-8")
-    console_png = OUT / "figures" / "fig0_run_output.png"
-    render_console_png(run_log, console_png)
 
     doc = Document()
     sec = doc.sections[0]
@@ -314,19 +271,25 @@ def main() -> None:
 
     h2(doc, "阶段 2：残差诊断，锁定嫌疑人")
     p(doc, "对上面的模型算标准化残差与 Cook 距离，排序后第一名和第二名差了整整一个数量级：")
-    table(doc, ["样本（面积/价格）", "标准化残差", "Cook 距离", "判定"],
-          [["104.2 ㎡ / 610.0 万元", "4.54", "0.477", "命中（阈值 2.5 / 0.167）"],
-           ["149.8 ㎡ / 332.9 万元", "−0.47", "0.018", "正常"],
-           ["56.3 ㎡ / 128.0 万元", "−0.43", "0.012", "正常"]],
-          widths=[5.4, 3.2, 3.0, 5.0])
-    caption(doc, "表 1  残差诊断：只有一条样本触线，且 Cook 距离是次高者的 26 倍")
-    p(doc, "Cook 距离 0.477 意味着：把它删掉，回归系数会明显移动。"
-           "这也解释了为什么它的标准化残差（4.54）虽然已经超阈值，但真正暴露问题的是杠杆值——"
-           "它落在 104 ㎡ 这个样本稀疏的位置，所以既有大残差又有高杠杆，双重放大。")
+    table(doc, ["样本（面积 / 价格）", "标准化残差", "杠杆值 h", "Cook 距离", "判定"],
+          [["104.2 ㎡ / 610.0 万元", "4.54", "0.044", "0.477", "命中"],
+           ["149.8 ㎡ / 332.9 万元", "−0.47", "0.137", "0.018", "正常"],
+           ["56.3 ㎡ / 128.0 万元", "−0.43", "0.115", "0.012", "正常"]],
+          widths=[5.2, 3.0, 2.6, 2.8, 3.0])
+    caption(doc, "表 1  残差诊断：只有一条样本触线（阈值：|标准化残差| > 2.5，Cook 距离 > 4/23 = 0.174），"
+                 "它的 Cook 距离是次高者的 26 倍")
+    p(doc, "一个反直觉的细节：这条样本的杠杆值只有 0.044，反而低于平均杠杆 2/n = 0.087。"
+           "也就是说，它并不「孤」——面积 104.2 ㎡ 就落在数据的中间位置。它之所以影响巨大，"
+           "完全是因为残差太大（610 万元对一条 250 万元上下的拟合线）。")
+    p(doc, "为了确认杠杆值到底有没有用，我做了一次反事实对照：把同样的 610 万元错记到面积最大的"
+           "那套房子（151.6 ㎡）上，原样本恢复为正常价格，其余不变重新拟合。"
+           "结果斜率从 2.1569 变成 2.6633，偏离 0.506；而真实情形（错误发生在 104.2 ㎡）只偏离 0.060——"
+           "同样一个录入错误，落在数据边缘时对斜率的破坏是落在中间时的 8.5 倍。"
+           "这就是 Cook 距离要把「残差」和「杠杆」乘在一起的原因：只看残差，会漏掉杠杆这一个维度。")
 
     picture(doc, FIG / "fig1_raw_fit.png")
     caption(doc, "图 1  未清洗数据的拟合。红色叉号是那条 610 万元的错误记录：它把整条线轻微上抬，"
-                 "但因为杠杆大，直接毁掉了 R² 与 RMSE")
+                 "却凭一己之力把 R² 与 RMSE 拉垮")
 
     h2(doc, "阶段 3：清洗后重拟合")
     p(doc, f"剔除该样本后重新求解，得到 price = {m['beta_clean'][0]:.2f} + "
@@ -346,7 +309,7 @@ def main() -> None:
     caption(doc, "表 2  缺失值两种处理方式的对比：斜率只差 0.0007，结论不敏感")
 
     h2(doc, "阶段 5：交叉验证，以及两条求解路径的对账")
-    p(doc, "把清洗后的 23 条训练样本做 5 折交叉验证（固定随机种子 42，可复现），"
+    p(doc, "把清洗后的 22 条训练样本做 5 折交叉验证（固定随机种子 42，可复现），"
            "每一折都用闭式解和梯度下降各训练一次：")
     cv_rows = []
     for i, (a, b) in enumerate(zip(m["cv_r2_closed_form"], m["cv_r2_gradient_descent"]), 1):
@@ -357,17 +320,21 @@ def main() -> None:
 
     p(doc, f"在全量训练集上，梯度下降（学习率 0.05，800 轮）收敛到 β = "
            f"[{m['beta_gd'][0]:.3f}, {m['beta_gd'][1]:.4f}]，与闭式解的差在 1e-15 量级，"
-           "即数值上就是同一个解。损失从 1.0000 降到 0.0178，耗时不到 0.1 秒。")
+           "即数值上就是同一个解。损失从 1.0000 降到 0.0178。")
+    p(doc, "既然要谈学习率，就得先算清楚上限在哪。本实验的损失定义为 (1/n)·Σ误差²，"
+           "它的梯度是 (2/n)·Xᵀ(Xβ−y)，所以每一步的误差按 |1 − 2ηλ| 收缩，"
+           "稳定条件是 η < 1/λ_max。标准化之后 (1/n)XᵀX 的最大特征值恰好 λ_max = 1.000，"
+           "也就是 η < 1.0。下面三组学习率正好卡在这条线的两侧：")
     p(doc, "学习率的敏感性也很直观：")
     table(doc, ["学习率", "120 轮后损失", "现象"],
-          [["0.001", "0.628", "太慢，120 轮还没收敛"],
+          [["0.001", "0.628", "太慢，120 轮几乎没动"],
            ["0.05", "0.018", "正常收敛，与闭式解一致"],
-           ["1.5", "≈4.3e74（数值爆炸）", "直接发散"]],
+           ["1.5", "4.34 × 10⁷¹", "越过 η < 1.0 的上限，指数级发散"]],
           widths=[3.4, 5.6, 6.0])
-    caption(doc, "表 4  学习率对比：超过稳定上限后，损失不是震荡而是指数级发散")
+    caption(doc, "表 4  学习率对比：越过 1/λ_max = 1.0 之后，损失不是震荡而是每步放大一倍地发散")
     picture(doc, FIG / "fig4_gd_loss.png")
-    caption(doc, "图 3  梯度下降收敛曲线（对数纵轴）。学习率 1.5 时损失一路冲高，"
-                 "印证了批量梯度下降的稳定条件是 η < 2/λ_max")
+    caption(doc, "图 3  梯度下降收敛曲线（对数纵轴）。学习率 1.5 越过了 η < 1/λ_max = 1.000 的上限，"
+                 "每步误差被放大 |1 − 2ηλ| = 2 倍，于是指数级冲高")
     picture(doc, FIG / "fig5_cv.png")
     caption(doc, "图 4  5 折交叉验证 R²：两种解法在每一折上几乎完全相同，"
                  "说明「闭式解 vs 梯度下降」不是精度的差别，而是代价与可控性的差别")
@@ -391,8 +358,13 @@ def main() -> None:
 
     h2(doc, "6.1 异常点伤的首先是指标，不一定是斜率")
     p(doc, "我原本以为「一个离群点会把直线拽得很歪」。实测下来，斜率只从 2.2165 变到 2.1569，"
-           "变化 2.8%——因为它的杠杆值虽然高，但样本有 23 个，一票的权重终究有限。"
+           "变化 2.8%。原因不是我原先以为的「样本太多稀释了」——而是它的杠杆值只有 0.044，"
+           "不到平均杠杆 0.087 的一半：它就在数据中间，能施加给斜率的力臂很短。"
            "真正崩塌的是 R²（0.982 → 0.509）和 RMSE（10.11 → 74.10）。")
+    p(doc, "反事实实验把这个机制坐实了：同样的 610 万元错在面积最大的样本（151.6 ㎡）上，"
+           "斜率偏移 0.506；错在中间的 104.2 ㎡ 上，只偏移 0.060——差 8.5 倍。"
+           "所以「离群点会不会拽歪直线」这个问题没有统一答案：它取决于这个点的位置有没有杠杆，"
+           "而这正是 Cook 距离把残差和杠杆相乘的意义。")
     p(doc, "这件事的意义在于：如果只看参数，你几乎发现不了数据有问题；"
            "是误差指标率先报警。反过来说，报告模型效果时只报 R²/MAE 而不看残差分布，"
            "也可能把一个「参数还行但被个别点主导」的模型当成好模型。"
@@ -410,9 +382,11 @@ def main() -> None:
     h2(doc, "6.3 手写实现的价值在于「能对账」")
     p(doc, "因为两条路都是我自己写的，所以可以用一条路的答案去校验另一条；"
            "如果我直接调库，得到 0.993 的 R² 也只能选择相信。"
-           "实验里唯一一次「不信」的时刻是学习率 1.5：损失冲到 1e74，"
+           "实验里唯一一次「不信」的时刻是学习率 1.5：损失一路冲到 4.3×10⁷¹，"
            "如果代码里加了 clip 或者早停，这个错误就会被掩盖掉。"
-           "手写让我看到它炸掉的样子，也让我理解 η < 2/λ_max 这个条件不是摆设。")
+           "手写让我看到它炸掉的样子，也让我把这个上限真正记住："
+           "按 (1/n)Σ误差² 的损失定义，稳定条件是 η < 1/λ_max（带 1/2 的写法才是 2/λ_max）——"
+           "我自己一开始就记混了，后来用 λ_max = 1.000 的实测值把这个细节对上了。")
 
     h2(doc, "6.4 结论的稳健性要用「方法一致性」来证明")
     p(doc, "缺失值用剔除还是插补，斜率只差 0.0007。这比「某个方法得到 0.98 的 R²」更有说服力——"
@@ -439,15 +413,21 @@ def main() -> None:
     mono_block(doc, """ml-house-price-regression/
 ├── data/house_prices.csv        30 条样本（含 1 条缺失面积、1 条价格录入错误）
 ├── src/
-│   ├── linear_regression.py     算法本体：标准化 / 闭式解 / 梯度下降 / 指标 / K折 / Cook距离
+│   ├── linear_regression.py     算法本体：标准化 / 闭式解 / 梯度下降 / 指标 / K折 / Cook距离 / 杠杆值
 │   └── experiment.py            实验主流程（6 个阶段），出图与落盘
-├── scripts/make_report.py       生成本报告
-├── out/figures/                 5 张实验图 + 运行输出渲染图
+├── scripts/
+│   ├── extra_checks.py          补充诊断：杠杆值、反事实对照、学习率稳定上限
+│   └── make_report.py           生成本报告
+├── screenshots/                 真实运行截图与仓库页面截图
+├── out/figures/                 5 张实验图
 ├── out/metrics.json             全部指标（机器可读）
 ├── out/run_log.txt              本次运行完整日志
 ├── report/                      实验报告（本文件）
 ├── requirements.txt
 └── README.md""")
+
+    picture(doc, SHOT / "github-repo.png", width_cm=15.2)
+    caption(doc, "图 6  GitHub 仓库页面：公开仓库，main 分支包含数据、算法实现、实验脚本、截图与报告")
 
     p(doc, "复现只需两行：")
     mono_block(doc, """pip install -r requirements.txt
@@ -483,16 +463,18 @@ python src/experiment.py""")
            "至于神经网络，留到下一节课。")
 
     # ---------------- 附录
-    h1(doc, "附录 A  完整运行输出")
-    p(doc, "下面是在终端执行 python src/experiment.py 的真实输出（逐字取自 out/run_log.txt，"
-           "为便于阅读渲染为深色终端样式，内容未作任何修改）：")
-    picture(doc, console_png, width_cm=16.0)
-    caption(doc, "图 A-1  程序运行输出：从数据体检到测试集评估的完整链路")
+    h1(doc, "附录 A  项目运行截图")
+    p(doc, "下面两张是在 Windows PowerShell 里执行 python src/experiment.py 的真实终端截图："
+           "同一窗口的顶部与尾部（窗口高度约 44 行，中间部分没有落在截图范围内，"
+           "完整日志见仓库里的 out/run_log.txt）。")
+    picture(doc, SHOT / "run-top.png", width_cm=16.0)
+    caption(doc, "图 A-1  运行截图（上）：命令执行、数据体检、阶段 1–3")
+    picture(doc, SHOT / "run-bottom.png", width_cm=16.0)
+    caption(doc, "图 A-2  运行截图（下）：阶段 4–6、测试集指标与结果落盘")
 
     out_path = REPORT / "机器学习实验报告-线性回归二手房估价.docx"
     doc.save(out_path)
     print(f"saved: {out_path}")
-    print(f"console png: {console_png}")
 
 
 if __name__ == "__main__":
